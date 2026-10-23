@@ -20,6 +20,8 @@ pub struct Platform {
 
     start_time: std::time::Instant,
     pixels_per_point: f32,
+    // User zoom: number of physical pixels per egui point
+    zoom: f32,
 
     // The egui context
     egui_ctx: egui::Context,
@@ -47,10 +49,11 @@ impl Platform {
                 ..Default::default()
             },
             pixels_per_point: 1.0,
+            zoom: 1.0,
             modifiers: Modifiers::default(),
             egui_ctx: egui::Context::default(),
             start_time: std::time::Instant::now(),
-            window: (*window).clone()
+            window: (*window).clone(),
         })
     }
 
@@ -62,16 +65,11 @@ impl Platform {
                 win_event: WindowEvent::Resized(w, h),
                 ..
             } => {
-                let scaler = self.window.pixel_density();
-                let w = (*w as f32 * scaler) as i32;
-                let h = (*h as f32 * scaler) as i32;
-
+                // Window coordinates -> egui points
+                let scaler = self.window.pixel_density() / self.pixels_per_point;
                 self.raw_input.screen_rect = Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::Vec2 {
-                        x: w as f32,
-                        y: h as f32,
-                    },
+                    egui::vec2(*w as f32, *h as f32) * scaler,
                 ));
             }
             // Handle the mouse button being held down
@@ -113,7 +111,9 @@ impl Platform {
             // Handle mouse motion
             Event::MouseMotion { x, y, .. } => {
                 // Update the pointer position
-                self.pointer_pos = egui::Pos2::new(*x, *y);
+                // Window coordinates -> egui points
+                let scaler = self.window.pixel_density() / self.pixels_per_point;
+                self.pointer_pos = egui::Pos2::new(*x, *y) * scaler;
                 self.raw_input
                     .events
                     .push(egui::Event::PointerMoved(self.pointer_pos));
@@ -236,15 +236,35 @@ impl Platform {
         &self.egui_ctx
     }
 
+    /// Set the zoom: the number of physical pixels per egui point.
+    ///
+    /// egui scales everything (text, spacing, strokes, images) by this factor.
+    /// Text and shapes are rendered at the final resolution, so they stay sharp.
+    /// The default is `1.0` (one egui point per physical pixel).
+    pub fn set_zoom(&mut self, zoom: f32) {
+        if zoom.is_finite() && zoom > 0.0 {
+            self.zoom = zoom;
+        } else {
+            log::warn!("Ignoring invalid zoom {}", zoom);
+        }
+    }
+
+    /// Return the current zoom (physical pixels per egui point)
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
     /// Return the processed context
     pub fn begin_frame(&mut self, window: &sdl3::video::Window) -> egui::Context {
         let screen_size = window.size();
-        self.pixels_per_point = 1.0;
+        self.pixels_per_point = self.zoom;
         // Set the pixels per point
         self.egui_ctx.set_pixels_per_point(self.pixels_per_point);
+        // Window coordinates -> physical pixels -> egui points
         self.raw_input.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(screen_size.0 as f32, screen_size.1 as f32) * window.pixel_density(),
+            egui::vec2(screen_size.0 as f32, screen_size.1 as f32) * window.pixel_density()
+                / self.pixels_per_point,
         ));
         self.raw_input.time = Some(self.start_time.elapsed().as_secs_f64());
 
